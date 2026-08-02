@@ -1,6 +1,12 @@
-# VWi (Window Wizard)
+<p align="center">
+  <img src="assets/vwi.png" alt="VWi Logo" width="200">
+</p>
 
-A lightweight, keyboard-driven window switcher for Windows. Switch between VS Code projects, browser windows, terminals, or any application instantly — without Alt+Tab, mouse, or taskbar hunting.
+<h1 align="center">VWi (Window Wizard)</h1>
+
+<p align="center">
+  A lightweight, keyboard-driven window switcher for Windows. Switch between VS Code projects, browser windows, terminals, or any application instantly — without Alt+Tab, mouse, or taskbar hunting.
+</p>
 
 ## Why VWi?
 
