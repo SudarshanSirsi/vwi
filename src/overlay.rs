@@ -3,7 +3,7 @@ use crate::models::UiConfig;
 use crate::switcher::Switcher;
 use crate::tray;
 use crate::vk::*;
-use crate::windows::activate_window;
+use crate::windows::{activate_window, get_foreground_window_info, window_info_from_hwnd};
 use std::cell::RefCell;
 use std::rc::Rc;
 use windows::{
@@ -29,10 +29,16 @@ thread_local! {
 /// `list_mode` is a temporary diagnostic view that shows ALL visible
 /// windows (not just configured projects) so the user can discover
 /// exact window titles for their config.
+/// `quick_access_mode` shows only the quick access list and lets the user
+/// remove slots with number keys or clear all with `C`.
+/// `last_foreground` records the window that had focus *before* the
+/// overlay opened, so the quick access "add" command (`/`) can pin it.
 struct AppState {
     pub switcher: Rc<RefCell<Switcher>>,
     pub visible: bool,
     pub list_mode: bool,
+    pub quick_access_mode: bool,
+    pub last_foreground: HWND,
     /// Vertical scroll offset in pixels. Only used when max_height is
     /// configured and the content exceeds the window size.
     pub scroll_offset: i32,
@@ -92,6 +98,8 @@ pub fn create_overlay(switcher: Rc<RefCell<Switcher>>) -> HWND {
         switcher,
         visible: false,
         list_mode: false,
+        quick_access_mode: false,
+        last_foreground: HWND(std::ptr::null_mut()),
         scroll_offset: 0,
     }));
     APP_STATE.with(|s| {
@@ -143,11 +151,18 @@ pub fn show_overlay(hwnd: HWND) {
     let (match_count, ui) = APP_STATE.with(|s| {
         s.borrow().as_ref().map(|state| {
             let mut st = state.borrow_mut();
+            // Record the window that had focus *before* the overlay opens so
+            // the quick access "add" command (`/`) can pin it.
+            st.last_foreground = unsafe { GetForegroundWindow() };
             st.list_mode = false; // always start in normal mode
+            st.quick_access_mode = false; // always start in normal mode
             st.scroll_offset = 0; // reset scroll on show
             let switcher = st.switcher.borrow();
             let cfg = switcher.get_config();
-            (switcher.matches().len(), cfg.ui.clone())
+            // Normal mode shows config projects only.  Quick access slots are
+            // viewed separately by toggling quick access mode with 'H'.
+            let count = switcher.matches().len();
+            (count, cfg.ui.clone())
         }).unwrap_or((0, UiConfig::default()))
     });
 
@@ -186,9 +201,12 @@ pub fn show_overlay(hwnd: HWND) {
 /// want any visual popup.
 pub fn show_overlay_silent(hwnd: HWND) {
     APP_STATE.with(|s| {
-        s.borrow().as_ref().map(|state| {
-            state.borrow_mut().list_mode = false;
-        });
+        if let Some(state) = s.borrow().as_ref() {
+            let mut st = state.borrow_mut();
+            st.last_foreground = unsafe { GetForegroundWindow() };
+            st.list_mode = false;
+            st.quick_access_mode = false;
+        }
     });
     unsafe {
         // Position far off-screen so the window is never visible.
@@ -213,10 +231,121 @@ pub fn show_overlay_silent(hwnd: HWND) {
 pub fn hide_overlay(hwnd: HWND) {
     let state_opt = APP_STATE.with(|s| s.borrow().as_ref().cloned());
     if let Some(state) = state_opt {
-        state.borrow_mut().visible = false;
+        let mut st = state.borrow_mut();
+        st.visible = false;
+        st.quick_access_mode = false;
     }
     unsafe {
         let _ = ShowWindow(hwnd, SW_HIDE);
+    }
+}
+
+/// Returns the HWND that had focus immediately before the overlay opened.
+/// Used by the quick access "add" command (`/`) so we pin the window the user
+/// was actually looking at, not the overlay itself.
+pub fn last_foreground_hwnd() -> HWND {
+    APP_STATE.with(|s| {
+        s.borrow().as_ref().map(|state| state.borrow().last_foreground)
+            .unwrap_or(HWND(std::ptr::null_mut()))
+    })
+}
+
+/// Shows the overlay in quick access management mode: only the pinned quick
+/// access list slots are rendered, and number keys remove slots instead of switching.
+pub fn show_overlay_quick_access(hwnd: HWND) {
+    let (item_count, ui) = APP_STATE.with(|s| {
+        s.borrow().as_ref().map(|state| {
+            let mut st = state.borrow_mut();
+            st.last_foreground = unsafe { GetForegroundWindow() };
+            st.list_mode = false;
+            st.quick_access_mode = true;
+            st.scroll_offset = 0;
+            let mut switcher = st.switcher.borrow_mut();
+            switcher.prune_dead();
+            let cfg = switcher.get_config();
+            // Header + slots; when empty show header + empty-state message.
+            (switcher.quick_list().len().max(1) + 1, cfg.ui.clone())
+        }).unwrap_or((1, UiConfig::default()))
+    });
+
+    let content_height = ui.pad_y * 2 + (item_count as i32).max(1) * ui.line_height;
+    let height = if ui.max_height > 0 {
+        content_height.min(ui.max_height)
+    } else {
+        content_height
+    };
+    let width = ui.min_width;
+
+    unsafe {
+        let mon = foreground_monitor_work_area();
+        let x = mon.left + (mon.right - mon.left - width) / 2;
+        let y = mon.top + (mon.bottom - mon.top - height) / 2;
+        let _ = SetWindowPos(
+            hwnd,
+            Some(HWND_TOPMOST),
+            x,
+            y,
+            width,
+            height,
+            SWP_SHOWWINDOW | SWP_FRAMECHANGED,
+        );
+        let _ = ShowWindow(hwnd, SW_SHOW);
+        let _ = SetForegroundWindow(hwnd);
+        let _ = InvalidateRect(Some(hwnd), None, true);
+        let _ = UpdateWindow(hwnd);
+    }
+}
+
+/// Helper: maps a digit virtual-key code (VK_0..VK_9) to the 0-based
+/// quick access slot index.  `1`->0, `2`->1, ... `9`->8, `0`->9 (the 10th slot).
+/// Returns `None` for non-digit VKs.
+fn digit_to_slot_index(vk: u32) -> Option<usize> {
+    match vk {
+        vk if (VK_1..=VK_9).contains(&vk) => Some((vk - VK_1) as usize),
+        VK_0 => Some(9),
+        _ => None,
+    }
+}
+
+/// Recomputes the overlay height for the current mode and resizes the
+/// window, then forces a repaint.  Used after quick access list mutations
+/// (add/remove/clear) while the overlay is visible.
+fn resize_and_repaint(hwnd: HWND) {
+    let (item_count, ui) = APP_STATE.with(|s| {
+        s.borrow().as_ref().map(|state| {
+            let st = state.borrow();
+            let switcher = st.switcher.borrow();
+            let cfg = switcher.get_config();
+            let count = if st.quick_access_mode {
+                switcher.quick_list().len().max(1) + 1
+            } else if st.list_mode {
+                crate::windows::enumerate_visible_windows().len() + 1
+            } else {
+                switcher.matches().len()
+            };
+            (count, cfg.ui.clone())
+        }).unwrap_or((0, UiConfig::default()))
+    });
+
+    let content_height = ui.pad_y * 2 + (item_count as i32).max(1) * ui.line_height;
+    let height = if ui.max_height > 0 {
+        content_height.min(ui.max_height)
+    } else {
+        content_height
+    };
+    let width = ui.min_width;
+
+    unsafe {
+        let _ = SetWindowPos(
+            hwnd,
+            Some(HWND_TOPMOST),
+            0, 0,
+            width,
+            height,
+            SWP_FRAMECHANGED | SWP_NOMOVE,
+        );
+        let _ = InvalidateRect(Some(hwnd), None, true);
+        let _ = UpdateWindow(hwnd);
     }
 }
 
@@ -265,6 +394,7 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lpar
                             ui,
                             st.scroll_offset,
                             st.list_mode,
+                            st.quick_access_mode,
                             &switcher,
                             visible_height,
                         );
@@ -324,6 +454,113 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lpar
                 return LRESULT(0);
             }
 
+            // '/' (VK_OEM_2) pins the previously-focused window to the
+            // quick access list, then closes the overlay so the user can
+            // move to the next window and repeat.  Only active in normal
+            // mode (not list/quick access mode).
+            if vk == VK_OEM_2 {
+                let quick_access_mode = APP_STATE.with(|s| {
+                    s.borrow().as_ref().map(|state| {
+                        state.borrow().quick_access_mode
+                    }).unwrap_or(false)
+                });
+                if !quick_access_mode {
+                    let fg = last_foreground_hwnd();
+                    // Avoid pinning the overlay itself or a null HWND.
+                    let win = if !fg.0.is_null() && fg != hwnd {
+                        window_info_from_hwnd(fg)
+                    } else {
+                        get_foreground_window_info()
+                    };
+                    if let Some(win) = win {
+                        APP_STATE.with(|s| {
+                            if let Some(state) = s.borrow().as_ref() {
+                                state.borrow_mut().switcher.borrow_mut().add_to_quick_list(win);
+                            }
+                        });
+                    } else {
+                        logger::info("Quick Access: no foreground window to pin.");
+                    }
+                    hide_overlay(hwnd);
+                }
+                return LRESULT(0);
+            }
+
+            // 'H' toggles quick access management mode: shows only the pinned
+            // quick-list slots; number keys remove slots, 'C' clears all.
+            if vk == VK_H {
+                let (new_quick_access, item_count, ui) = APP_STATE.with(|s| {
+                    s.borrow().as_ref().map(|state| {
+                        let mut st = state.borrow_mut();
+                        // Don't enter quick access mode from list mode — exit
+                        // list mode first, then toggle quick access mode on next press.
+                        if st.list_mode {
+                            st.list_mode = false;
+                            st.quick_access_mode = false;
+                        } else {
+                            st.quick_access_mode = !st.quick_access_mode;
+                        }
+                        st.scroll_offset = 0;
+                        let mut switcher = st.switcher.borrow_mut();
+                        // Prune stale entries whenever we enter quick access mode so
+                        // the management view only shows live windows.
+                        if st.quick_access_mode {
+                            switcher.prune_dead();
+                        }
+                        let cfg = switcher.get_config();
+                        let count = if st.quick_access_mode {
+                            // Header + slots; when empty show header + empty-state message.
+                            switcher.quick_list().len().max(1) + 1
+                        } else {
+                            switcher.matches().len()
+                        };
+                        (st.quick_access_mode, count, cfg.ui.clone())
+                    }).unwrap_or((false, 0, UiConfig::default()))
+                });
+                logger::info(&format!(
+                    "Quick Access mode toggled: {} ({} items)",
+                    new_quick_access, item_count
+                ));
+                let content_height = ui.pad_y * 2 + (item_count as i32).max(1) * ui.line_height;
+                let height = if ui.max_height > 0 {
+                    content_height.min(ui.max_height)
+                } else {
+                    content_height
+                };
+                let width = ui.min_width;
+                unsafe {
+                    let _ = SetWindowPos(
+                        hwnd,
+                        Some(HWND_TOPMOST),
+                        0, 0,
+                        width,
+                        height,
+                        SWP_FRAMECHANGED | SWP_NOMOVE,
+                    );
+                    let _ = InvalidateRect(Some(hwnd), None, true);
+                    let _ = UpdateWindow(hwnd);
+                }
+                return LRESULT(0);
+            }
+
+            // 'C' clears the entire quick access list.  Only active in
+            // quick access management mode.
+            if vk == VK_C {
+                let is_quick_access = APP_STATE.with(|s| {
+                    s.borrow().as_ref().map(|state| state.borrow().quick_access_mode)
+                        .unwrap_or(false)
+                });
+                if is_quick_access {
+                    APP_STATE.with(|s| {
+                        if let Some(state) = s.borrow().as_ref() {
+                            state.borrow_mut().switcher.borrow_mut().clear_quick_list();
+                        }
+                    });
+                    resize_and_repaint(hwnd);
+                }
+                return LRESULT(0);
+            }
+
             // 'L' toggles diagnostic list mode: shows ALL visible windows
             // with their titles so the user can discover exact names for
             // their config.  This does NOT interfere with a project key
@@ -333,10 +570,11 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lpar
                     s.borrow().as_ref().map(|state| {
                         let mut st = state.borrow_mut();
                         st.list_mode = !st.list_mode;
+                        st.quick_access_mode = false; // list mode and quick access mode are mutually exclusive
                         let switcher = st.switcher.borrow();
                         let cfg = switcher.get_config();
                         let count = if st.list_mode {
-                            crate::windows::enumerate_visible_windows().len()
+                            crate::windows::enumerate_visible_windows().len() + 1
                         } else {
                             switcher.matches().len()
                         };
@@ -381,6 +619,8 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lpar
                             let ui = &switcher.get_config().ui;
                             let count = if st.list_mode {
                                 crate::windows::enumerate_visible_windows().len() + 1
+                            } else if st.quick_access_mode {
+                                switcher.quick_list().len().max(1) + 1
                             } else {
                                 switcher.matches().len()
                             };
@@ -413,18 +653,71 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lpar
                 return LRESULT(0);
             }
 
-            // Convert VK codes for letters and digits into Rust chars.
-            // We only care about single alphanumeric keys; everything
-            // else is ignored.
-            let key_char = if vk >= VK_0 && vk <= VK_9 {
-                (vk as u8) as char
-            } else if vk >= VK_A && vk <= VK_Z {
-                (vk as u8) as char
-            } else {
-                '\0'
-            };
+            // ── Quick access management mode: digits remove slots ──────────
+            // In quick access mode the only meaningful keys are digits (remove),
+            // C (clear, handled above), H (toggle, handled above), and Esc.
+            let is_quick_access = APP_STATE.with(|s| {
+                s.borrow().as_ref().map(|state| state.borrow().quick_access_mode)
+                    .unwrap_or(false)
+            });
+            if is_quick_access {
+                if let Some(slot_index) = digit_to_slot_index(vk) {
+                    APP_STATE.with(|s| {
+                        if let Some(state) = s.borrow().as_ref() {
+                            state.borrow_mut().switcher.borrow_mut()
+                                .remove_from_quick_list(slot_index);
+                        }
+                    });
+                    resize_and_repaint(hwnd);
+                }
+                // Letters and other keys are ignored in quick access mode.
+                return LRESULT(0);
+            }
 
-            if key_char != '\0' {
+            // ── Normal mode: digits check quick access first, then config ──
+            // Quick access slots take precedence over config projects for the
+            // same digit key.  If the slot is empty/dead we fall through to
+            // the configured project mapping.
+            if let Some(slot_index) = digit_to_slot_index(vk) {
+                // Try quick access slot first.  quick_list_slot needs &mut self
+                // (it prunes dead entries), so use borrow_mut.  We extract
+                // the HWND and drop the borrow before activating.
+                let key_char = (vk as u8) as char;
+                let quick_access_hwnd = APP_STATE.with(|s| {
+                    s.borrow().as_ref().and_then(|state| {
+                        state.borrow_mut().switcher.borrow_mut()
+                            .quick_list_slot(slot_index)
+                    })
+                });
+                if let Some(target) = quick_access_hwnd {
+                    logger::info(&format!("Quick Access: digit '{}' -> slot {} (hwnd={:?})", key_char, slot_index + 1, target));
+                    hide_overlay(hwnd);
+                    activate_window(target);
+                    return LRESULT(0);
+                }
+                // Fall through: try config project with this digit as key.
+                logger::info(&format!("Digit '{}' pressed, quick access slot {} empty, falling through to config.", key_char, slot_index + 1));
+                let target_hwnd = APP_STATE.with(|s| {
+                    s.borrow().as_ref().and_then(|state| {
+                        let st = state.borrow();
+                        let switcher = st.switcher.borrow();
+                        switcher.find_hwnd_by_key(key_char)
+                    })
+                });
+                if let Some(target) = target_hwnd {
+                    logger::info(&format!("Digit '{}' -> config project (hwnd={:?})", key_char, target));
+                    hide_overlay(hwnd);
+                    activate_window(target);
+                } else {
+                    logger::info(&format!("Digit '{}' -> no config project found.", key_char));
+                }
+                return LRESULT(0);
+            }
+
+            // ── Normal mode: letters switch to config projects ────────
+            if (VK_A..=VK_Z).contains(&vk) {
+                let key_char = (vk as u8) as char;
+                logger::info(&format!("Letter key '{}' pressed.", key_char));
                 // Look up the HWND with a *very brief* borrow so we don't
                 // hold the RefCell when SetForegroundWindow re-enters us.
                 let target_hwnd = APP_STATE.with(|s| {
@@ -435,8 +728,11 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lpar
                     })
                 });
                 if let Some(target) = target_hwnd {
+                    logger::info(&format!("Letter key '{}' -> config project (hwnd={:?})", key_char, target));
                     hide_overlay(hwnd);
                     activate_window(target);
+                } else {
+                    logger::info(&format!("Letter key '{}' -> no config project found.", key_char));
                 }
             }
             LRESULT(0)
@@ -454,6 +750,8 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lpar
                         let ui = &switcher.get_config().ui;
                         let count = if st.list_mode {
                             crate::windows::enumerate_visible_windows().len() + 1
+                        } else if st.quick_access_mode {
+                            switcher.quick_list().len().max(1) + 1
                         } else {
                             switcher.matches().len()
                         };
@@ -511,6 +809,10 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lpar
                         } else {
                             show_overlay_silent(hwnd);
                         }
+                    }
+                    tray::TrayMenuAction::ShowQuickAccess => {
+                        logger::info("Tray: Show Quick Access List selected");
+                        show_overlay_quick_access(hwnd);
                     }
                     tray::TrayMenuAction::ReloadConfig => {
                         logger::info("Tray: Reload Config selected");

@@ -36,6 +36,11 @@ pub const ICON_TITLE_GAP: i32 = 8;
 
 pub const HOTKEY: &str = "Ctrl+Shift+Space";
 
+/// Default quick access prefix.  Empty string means "use the same prefix as
+/// `hotkey`" — no extra global hotkey is registered.  Set to a different
+/// combo (e.g. "Ctrl+Alt") to get a dedicated quick access entry point.
+pub const QUICK_ACCESS_PREFIX: &str = "";
+
 // ── serde helpers (kept for #[serde(default = "...")] ) ────────────
 
 pub fn default_font_height() -> i32 { FONT_HEIGHT }
@@ -52,3 +57,4 @@ pub fn default_max_height() -> i32 { MAX_HEIGHT }
 pub fn default_icon_size() -> i32 { ICON_SIZE }
 pub fn default_key_box_color() -> u32 { KEY_BOX_COLOR }
 pub fn default_hotkey() -> String { HOTKEY.to_string() }
+pub fn default_quick_access_prefix() -> String { QUICK_ACCESS_PREFIX.to_string() }

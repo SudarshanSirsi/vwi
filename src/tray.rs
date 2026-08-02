@@ -26,6 +26,7 @@ const TRAY_MSG_ID: u32 = WM_APP + 1;
 const ID_SHOW_OVERLAY: u32 = 1001;
 const ID_RELOAD_CONFIG: u32 = 1002;
 const ID_OPEN_CONFIG_FOLDER: u32 = 1003;
+const ID_SHOW_QUICK_ACCESS: u32 = 1005;
 const ID_QUIT: u32 = 1004;
 
 /// Returns the directory containing the running EXE.
@@ -194,6 +195,7 @@ pub fn show_tray_menu(hwnd: HWND) {
     unsafe {
         let hmenu = CreatePopupMenu().unwrap();
         let _ = AppendMenuW(hmenu, MF_STRING, ID_SHOW_OVERLAY as usize, w!("Show Overlay"));
+        let _ = AppendMenuW(hmenu, MF_STRING, ID_SHOW_QUICK_ACCESS as usize, w!("Show Quick Access List"));
         let _ = AppendMenuW(hmenu, MF_STRING, ID_RELOAD_CONFIG as usize, w!("Reload Config"));
         let _ = AppendMenuW(hmenu, MF_STRING, ID_OPEN_CONFIG_FOLDER as usize, w!("Open Config Folder"));
         let _ = AppendMenuW(hmenu, MF_SEPARATOR, 0, w!(""));
@@ -223,6 +225,7 @@ pub fn show_tray_menu(hwnd: HWND) {
 pub fn is_tray_menu_cmd(wparam: WPARAM) -> Option<TrayMenuAction> {
     match wparam.0 as u32 {
         ID_SHOW_OVERLAY => Some(TrayMenuAction::ShowOverlay),
+        ID_SHOW_QUICK_ACCESS => Some(TrayMenuAction::ShowQuickAccess),
         ID_RELOAD_CONFIG => Some(TrayMenuAction::ReloadConfig),
         ID_OPEN_CONFIG_FOLDER => Some(TrayMenuAction::OpenConfigFolder),
         ID_QUIT => Some(TrayMenuAction::Quit),
@@ -233,6 +236,7 @@ pub fn is_tray_menu_cmd(wparam: WPARAM) -> Option<TrayMenuAction> {
 #[derive(Debug, Clone, Copy)]
 pub enum TrayMenuAction {
     ShowOverlay,
+    ShowQuickAccess,
     ReloadConfig,
     OpenConfigFolder,
     Quit,

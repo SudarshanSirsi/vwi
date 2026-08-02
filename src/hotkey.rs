@@ -13,19 +13,20 @@ use windows::{
 /// and when checking WM_HOTKEY messages later.
 pub const HOTKEY_ID: i32 = 1;
 
-/// Parses a human-readable hotkey string (e.g. "Ctrl+Alt+W") and registers
-/// it as a system-wide hotkey via RegisterHotKey.
-///
-/// Why we need a custom parser:
-///   The Win32 API expects separate modifier flags and a virtual-key code.
-///   TOML lets the user write "Ctrl+Alt+W", so we split on '+' and map
-///   each token to the corresponding MOD_* constant or VK_* value.
+/// ID for the optional second global hotkey that opens the same overlay as
+/// the main hotkey but is driven by `quick_access_prefix`.  Distinct from the
+/// tray menu IDs (1001-1005) and `HOTKEY_ID`.
+pub const QUICK_ACCESS_HOTKEY_ID: i32 = 2;
+
+/// Parses a human-readable hotkey string (e.g. "Ctrl+Alt+W") into
+/// (modifier flags, virtual-key code).  Returns `None` if no key token
+/// is found.
 ///
 /// Supported tokens:
 ///   Modifiers: Alt, Ctrl/Control, Shift, Win/Windows/Super
 ///   Special keys: Space, Tab, Enter/Return, Esc/Escape, F1-F12
 ///   Any single letter or digit is treated as its VK code.
-pub fn parse_and_register(hwnd: HWND, hotkey_str: &str) {
+fn parse_hotkey_str(hotkey_str: &str) -> Option<(HOT_KEY_MODIFIERS, u32)> {
     let parts: Vec<&str> = hotkey_str.split('+').map(|s| s.trim()).collect();
     let mut modifiers = HOT_KEY_MODIFIERS(0);
     let mut key_vk: u32 = 0;
@@ -60,13 +61,29 @@ pub fn parse_and_register(hwnd: HWND, hotkey_str: &str) {
         }
     }
 
-    // If parsing failed entirely, fall back to a safe default so the app
-    // doesn't silently fail to register any hotkey.
     if key_vk == 0 {
-        logger::error(&format!("Warning: could not parse hotkey '{}', defaulting to 'Ctrl+Shift+W'", hotkey_str));
-        modifiers = HOT_KEY_MODIFIERS(MOD_CONTROL | MOD_SHIFT);
-        key_vk = 'W' as u32;
+        None
+    } else {
+        Some((modifiers, key_vk))
     }
+}
+
+/// Parses a human-readable hotkey string (e.g. "Ctrl+Alt+W") and registers
+/// it as a system-wide hotkey via RegisterHotKey.
+///
+/// If parsing fails entirely, we fall back to a safe default so the app
+/// doesn't silently fail to register any hotkey.
+pub fn parse_and_register(hwnd: HWND, hotkey_str: &str) {
+    let (modifiers, key_vk) = match parse_hotkey_str(hotkey_str) {
+        Some(v) => v,
+        None => {
+            logger::error(&format!(
+                "Warning: could not parse hotkey '{}', defaulting to 'Ctrl+Shift+W'",
+                hotkey_str
+            ));
+            (HOT_KEY_MODIFIERS(MOD_CONTROL | MOD_SHIFT), 'W' as u32)
+        }
+    };
 
     logger::info(&format!(
         "Registering global hotkey: {} (vk=0x{:02X}, mods=0x{:04X})",
@@ -81,7 +98,45 @@ pub fn parse_and_register(hwnd: HWND, hotkey_str: &str) {
     }
 }
 
-/// Clean up the hotkey registration on shutdown so Windows doesn't keep
+/// Registers an optional second global hotkey (driven by `quick_access_prefix`)
+/// that opens the same overlay as the main hotkey.
+///
+/// Returns `true` if a registration was attempted (i.e. `prefix_str` is
+/// non-empty and parsed successfully), `false` otherwise.  When
+/// `prefix_str` is empty the main `hotkey` is the sole entry point and no
+/// extra registration happens.
+pub fn register_quick_access_hotkey(hwnd: HWND, prefix_str: &str) -> bool {
+    if prefix_str.trim().is_empty() {
+        logger::info("quick_access_prefix is empty — reusing main hotkey as the single entry point.");
+        return false;
+    }
+    let (modifiers, key_vk) = match parse_hotkey_str(prefix_str) {
+        Some(v) => v,
+        None => {
+            logger::error(&format!(
+                "Warning: could not parse quick_access_prefix '{}', skipping registration.",
+                prefix_str
+            ));
+            return false;
+        }
+    };
+
+    logger::info(&format!(
+        "Registering quick access hotkey: {} (vk=0x{:02X}, mods=0x{:04X})",
+        prefix_str, key_vk, modifiers.0
+    ));
+
+    unsafe {
+        let result = RegisterHotKey(Some(hwnd), QUICK_ACCESS_HOTKEY_ID, modifiers, key_vk);
+        if result.is_err() {
+            logger::error(&format!("Failed to register quick access hotkey: {:?}", result));
+            return false;
+        }
+    }
+    true
+}
+
+/// Clean up the main hotkey registration on shutdown so Windows doesn't keep
 /// the shortcut bound to a dead process.
 pub fn unregister(hwnd: HWND) {
     unsafe {
@@ -89,8 +144,20 @@ pub fn unregister(hwnd: HWND) {
     }
 }
 
-/// Checks whether a WM_HOTKEY message was triggered by *our* registered hotkey.
-/// We only register one hotkey, so we simply compare wParam to HOTKEY_ID.
+/// Clean up the optional quick access hotkey registration on shutdown.
+pub fn unregister_quick_access(hwnd: HWND) {
+    unsafe {
+        let _ = UnregisterHotKey(Some(hwnd), QUICK_ACCESS_HOTKEY_ID);
+    }
+}
+
+/// Checks whether a WM_HOTKEY message was triggered by *our* main hotkey.
 pub fn is_hotkey_msg(wparam: WPARAM, _lparam: LPARAM) -> bool {
     wparam.0 == HOTKEY_ID as usize
+}
+
+/// Checks whether a WM_HOTKEY message was triggered by the optional
+/// quick access prefix hotkey.
+pub fn is_quick_access_hotkey_msg(wparam: WPARAM, _lparam: LPARAM) -> bool {
+    wparam.0 == QUICK_ACCESS_HOTKEY_ID as usize
 }

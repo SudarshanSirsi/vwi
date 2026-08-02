@@ -5,6 +5,19 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- **Quick access list** — pin windows at runtime and jump between them with numbered keys, no config editing required.
+  - Press the prefix then `/` to pin the focused window to the next slot (1-9, then 0)
+  - Press the prefix then `1`-`9`/`0` to switch to quick access slot N
+  - Quick access slots take precedence over config projects with the same digit key
+  - Press `H` inside the overlay to toggle quick access management mode (number=remove, `C`=clear all)
+  - Optional `quick_access_prefix` config field for a dedicated second entry point (defaults to empty = reuse `hotkey`)
+  - Quick list is ephemeral (in-memory, cleared on restart) and auto-prunes closed windows
+- **Show Quick Access List** tray menu item to open the overlay in quick access management mode
+
 ## [0.2.0] - 2026-06-15
 
 ### Added

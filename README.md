@@ -15,6 +15,7 @@ VWi gives each project a single-key shortcut. Press your global hotkey, see the 
 
 - **Global hotkey** — configurable, works from anywhere
 - **Single-key switching** — no Enter needed; press a key and switch instantly
+- **Quick access list** — pin windows at runtime and jump between them with numbered keys, no config editing (see below)
 - **TOML config** — add projects without recompiling
 - **Runtime reload** — edit config and press F5 in the overlay
 - **Customizable UI** — colors, sizes, padding, max height, icons, and key badges via config
@@ -24,7 +25,7 @@ VWi gives each project a single-key shortcut. Press your global hotkey, see the 
 - **Diagnostic list mode** — press `L` to see all visible windows with titles (useful for writing `match` patterns)
 - **Empty state hint** — when no windows match, the overlay shows a helpful message
 - **Multi-monitor aware** — overlay appears centered on the monitor of the currently focused window
-- **System tray icon** — orange VWi icon in the system tray with right-click menu (Show Overlay, Reload Config, Open Config Folder, Quit)
+- **System tray icon** — orange VWi icon in the system tray with right-click menu (Show Overlay, Show Quick Access List, Reload Config, Open Config Folder, Quit)
 - **File logging** — writes to `%APPDATA%\vwi\vwi.log` for debugging
 - **Preserves window state** — maximized windows stay maximized
 - **Single EXE** — no installer, no dependencies
@@ -75,6 +76,7 @@ When VWi is running, an orange icon appears in your system tray. Right-click it 
 | Menu Item | Action |
 |-----------|--------|
 | **Show Overlay** | Opens the switcher overlay immediately |
+| **Show Quick Access List** | Opens the overlay in quick access management mode |
 | **Reload Config** | Reloads `config.toml` without restarting |
 | **Open Config Folder** | Opens `%APPDATA%\vwi` in File Explorer |
 | **Quit** | Exits VWi completely |
@@ -164,11 +166,64 @@ title.contains(match_pattern)
 
 This means VS Code windows like `myproject.backend - VS Code - main.rs` match `myproject.backend` regardless of the current file.
 
+## Quick Access List
+
+The quick access list is a runtime, ephemeral set of pinned windows. It's for the common case where you know you'll be switching between a handful of windows for the next 15 minutes (or an hour) and don't want to add permanent key mappings to `config.toml`.
+
+### How it works
+
+Press your prefix (e.g. `Shift+Space`) to open the overlay, then:
+
+| Key | Action |
+|-----|--------|
+| `/` | Pin the window you were on to the next quick access slot (1-9, then 0), then close the overlay |
+| `1`-`9`, `0` | Switch to quick access slot N (takes precedence over a config project with the same digit key) |
+| `H` | Toggle quick access management mode |
+| `C` | Clear all quick access slots (only in management mode) |
+
+### Workflow example
+
+Say you have 3 browser windows (`b1`, `b2`, `b3`), 1 terminal (`t1`), and 3 VS Code windows (`v1`, `v2`, `v3`), none configured in `config.toml`. For the next hour you'll be extensively switching between `b1`, `t1`, `v3`, `b2`:
+
+1. Switch to `b1` manually, press `Shift+Space` then `/` → `b1` is pinned as slot 1.
+2. Switch to `t1`, press `Shift+Space` then `/` → slot 2.
+3. Switch to `v3`, press `Shift+Space` then `/` → slot 3.
+4. Switch to `b2`, press `Shift+Space` then `/` → slot 4.
+5. Now jump instantly: `Shift+Space` then `1` → `b1`, `2` → `t1`, `3` → `v3`, `4` → `b2`.
+6. Done after an hour? Press `Shift+Space` then `H` to open the management view, press `C` to clear all slots, and start fresh.
+
+The quick list is in-memory only — it's cleared when VWi restarts, by design. It never touches `config.toml`.
+
+### Precedence
+
+When you press a digit key (`1`-`0`) in the overlay, quick access slots are checked **first**. If slot N exists and its window is alive, you switch to it. If slot N is empty (or its window was closed), VWi falls through to any config project with `key = "N"`. So a quick-list pin always wins over a config mapping for the same digit.
+
+### Optional separate prefix
+
+By default the quick access commands share the same prefix as project switching (the `hotkey`). If you want a dedicated entry point, set `quick_access_prefix` in your config:
+
+```toml
+hotkey = "Shift+Space"
+quick_access_prefix = "Ctrl+Alt"
+```
+
+Both prefixes open the same overlay with identical key handling. Leave `quick_access_prefix` empty (or omit it) to use a single prefix for everything.
+
+> **Note:** On non-US keyboards `Ctrl+Alt` emulates AltGr, so `Ctrl+Alt+<key>` may not fire reliably. If you use a separate prefix, prefer combos like `Ctrl+Win` or `Shift+Win`.
+
+### Reserved keys
+
+`H` (quick access management) and `L` (diagnostic list) are reserved inside the overlay, like `Esc` and `F5`. A config project with `key = "h"` or `key = "l"` will not be reachable via the overlay — choose a different project key.
+
 ## Overlay Controls
 
 | Key | Action |
 |-----|--------|
-| `a-z`, `0-9` | Switch to the matching project |
+| `a-z` | Switch to the matching config project |
+| `0-9` | Switch to quick access slot N (precedence); fall through to config project if slot empty |
+| `/` | Pin the focused window to the next quick access slot, then close the overlay |
+| `H` | Toggle quick access management mode (shows only the quick list) |
+| `C` | Clear all quick access slots (quick access management mode only) |
 | `Esc` | Dismiss overlay without switching |
 | `F5` | Reload config from disk |
 | `L` | Toggle diagnostic list (shows all visible windows with titles) |

@@ -4,9 +4,10 @@ use windows::{
         Foundation::{HWND, LPARAM, WPARAM},
         Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED},
         UI::WindowsAndMessaging::{
-            EnumWindows, GetClassLongPtrW, GetWindowTextLengthW, GetWindowTextW, IsIconic,
-            IsWindowVisible, IsZoomed, SendMessageW, SetForegroundWindow, ShowWindow, GCLP_HICON,
-            GCLP_HICONSM, HICON, ICON_BIG, ICON_SMALL, SW_RESTORE, SW_SHOWMAXIMIZED, WM_GETICON,
+            EnumWindows, GetClassLongPtrW, GetForegroundWindow, GetWindowTextLengthW,
+            GetWindowTextW, IsIconic, IsWindow, IsWindowVisible, IsZoomed, SendMessageW,
+            SetForegroundWindow, ShowWindow, GCLP_HICON, GCLP_HICONSM, HICON, ICON_BIG,
+            ICON_SMALL, SW_RESTORE, SW_SHOWMAXIMIZED, WM_GETICON,
         },
     },
 };
@@ -139,4 +140,44 @@ pub fn get_window_icon(hwnd: HWND) -> Option<HICON> {
 
         None
     }
+}
+
+/// Returns information about the currently focused top-level window, or
+/// `None` if there is no foreground window or it has no title.
+///
+/// Used by the quick access "add" command so we can pin the window the user was
+/// actually looking at *before* the overlay stole focus.
+pub fn get_foreground_window_info() -> Option<WindowInfo> {
+    unsafe {
+        let hwnd = GetForegroundWindow();
+        if hwnd.0.is_null() {
+            return None;
+        }
+        window_info_from_hwnd(hwnd)
+    }
+}
+
+/// Builds a `WindowInfo` for an arbitrary HWND by reading its title.
+/// Returns `None` if the window has no title.
+pub fn window_info_from_hwnd(hwnd: HWND) -> Option<WindowInfo> {
+    unsafe {
+        let len = GetWindowTextLengthW(hwnd);
+        if len == 0 {
+            return None;
+        }
+        let mut buffer = vec![0u16; (len + 1) as usize];
+        let copied = GetWindowTextW(hwnd, &mut buffer);
+        if copied > 0 {
+            let title = String::from_utf16_lossy(&buffer[..copied as usize]);
+            Some(WindowInfo { hwnd, title })
+        } else {
+            None
+        }
+    }
+}
+
+/// Returns `true` if the given HWND still refers to a valid window.
+/// Used to prune stale entries from the quick access list.
+pub fn is_window_alive(hwnd: HWND) -> bool {
+    unsafe { IsWindow(Some(hwnd)).as_bool() }
 }

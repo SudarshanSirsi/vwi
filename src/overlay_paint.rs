@@ -28,6 +28,7 @@ pub fn paint(
     ui: &UiConfig,
     scroll_offset: i32,
     list_mode: bool,
+    quick_access_mode: bool,
     switcher: &Switcher,
     visible_height: i32,
 ) {
@@ -74,13 +75,21 @@ pub fn paint(
 
         let item_count = if list_mode {
             crate::windows::enumerate_visible_windows().len() + 1
+        } else if quick_access_mode {
+            // Header + slots; when empty we still show header + empty-state message.
+            switcher.quick_list().len().max(1) + 1
         } else {
             switcher.matches().len()
         };
         let content_height = ui.pad_y * 2 + (item_count as i32).max(1) * ui.line_height;
         let scrollbar_needed = ui.max_height > 0 && content_height > visible_height;
 
-        if list_mode {
+        if quick_access_mode {
+            paint_quick_access_mode(
+                hdc, rect, ui, hfont_normal, hfont_bold,
+                scroll_offset, visible_height, icon_size, switcher,
+            );
+        } else if list_mode {
             paint_list_mode(
                 hdc, rect, ui, hfont_normal, hfont_bold,
                 scroll_offset, visible_height, icon_size,
@@ -185,54 +194,143 @@ fn paint_normal_mode(
     icon_size: i32,
     switcher: &Switcher,
 ) {
+    let matches = switcher.matches();
+    if matches.is_empty() {
+        paint_empty_state(hdc, rect, ui, visible_height);
+        return;
+    }
+
+    let mut y = ui.pad_y;
+    for (key, title, hwnd) in matches {
+        let item_y = y - scroll_offset;
+        if item_y + ui.line_height > 0 && item_y < visible_height {
+            draw_keyed_row(
+                hdc, item_y, ui, hfont_bold, hfont_normal,
+                key, hwnd, title, icon_size,
+            );
+        }
+        y += ui.line_height;
+    }
+}
+
+/// Draws a single overlay row: a key badge (bold, in a colored box)
+/// followed by the window icon and title.  Shared by normal mode and
+/// quick access management mode.
+fn draw_keyed_row(
+    hdc: HDC,
+    item_y: i32,
+    ui: &UiConfig,
+    hfont_bold: HFONT,
+    hfont_normal: HFONT,
+    key: &str,
+    hwnd: HWND,
+    title: &str,
+    icon_size: i32,
+) {
     unsafe {
-        let matches = switcher.matches();
-        if matches.is_empty() {
-            paint_empty_state(hdc, rect, ui, visible_height);
+        let mut content_x = ui.pad_x;
+        let center_y = item_y + ui.line_height / 2;
+
+        // 1. Keyboard key badge
+        let _ = SelectObject(hdc, hfont_bold.into());
+        let key_wide: Vec<u16> = key.encode_utf16().collect();
+        let mut key_size = SIZE::default();
+        let _ = GetTextExtentPoint32W(hdc, &key_wide, &mut key_size);
+
+        let box_pad_x = 6;
+        let box_pad_y = 4;
+        let box_w = key_size.cx + box_pad_x * 2;
+        let box_h = key_size.cy + box_pad_y * 2;
+        let box_x = content_x;
+        let box_y = center_y - box_h / 2;
+        let text_y = box_y + (box_h - key_size.cy) / 2;
+
+        let box_brush = CreateSolidBrush(COLORREF(ui.key_box_color));
+        let box_rect = RECT {
+            left: box_x,
+            top: box_y,
+            right: box_x + box_w,
+            bottom: box_y + box_h,
+        };
+        let _ = FillRect(hdc, &box_rect, box_brush);
+        let _ = DeleteObject(box_brush.into());
+
+        let _ = SetTextColor(hdc, COLORREF(ui.key_color));
+        let _ = TextOutW(hdc, box_x + box_pad_x, text_y, &key_wide);
+
+        content_x = box_x + box_w + crate::defaults::KEY_ICON_GAP;
+
+        // 2. Icon + title
+        let _ = SelectObject(hdc, hfont_normal.into());
+        let _ = draw_row_content(
+            hdc, content_x, item_y, ui.line_height,
+            icon_size, hwnd, title, ui,
+        );
+    }
+}
+
+/// Returns the slot label for a 0-based quick access index.
+/// Slots 1..9 map to "1".."9"; the 10th slot (index 9) maps to "0".
+fn slot_label(index: usize) -> String {
+    if index < 9 {
+        (b'1' + index as u8) as char
+    } else {
+        '0'
+    }
+    .to_string()
+}
+
+// ── Quick access management mode ─────────────────────────────────
+
+fn paint_quick_access_mode(
+    hdc: HDC,
+    rect: &RECT,
+    ui: &UiConfig,
+    hfont_normal: HFONT,
+    hfont_bold: HFONT,
+    scroll_offset: i32,
+    visible_height: i32,
+    icon_size: i32,
+    switcher: &Switcher,
+) {
+    unsafe {
+        let quick = switcher.quick_list();
+
+        // Header line.
+        let header = "Quick Access List  (number = remove, C = clear)";
+        let header_y = ui.pad_y - scroll_offset;
+        if header_y + ui.line_height > 0 && header_y < visible_height {
+            let _ = SelectObject(hdc, hfont_normal.into());
+            let _ = SetTextColor(hdc, COLORREF(ui.key_color));
+            let header_wide: Vec<u16> = header.encode_utf16().collect();
+            let _ = TextOutW(hdc, ui.pad_x, header_y, &header_wide);
+        }
+
+        if quick.is_empty() {
+            let msg = "No pinned windows — press prefix+/ to add";
+            // Place the empty-state message below the header, not centered
+            // over it, so the two lines never overlap.
+            let msg_y = ui.pad_y + ui.line_height - scroll_offset;
+            if msg_y + ui.line_height > 0 && msg_y < visible_height {
+                let _ = SelectObject(hdc, hfont_normal.into());
+                let _ = SetTextColor(hdc, COLORREF(ui.text_color));
+                let wide: Vec<u16> = msg.encode_utf16().collect();
+                let mut size = SIZE::default();
+                let _ = GetTextExtentPoint32W(hdc, &wide, &mut size);
+                let x = (rect.right - rect.left - size.cx) / 2;
+                let _ = TextOutW(hdc, x, msg_y, &wide);
+            }
             return;
         }
 
-        let mut y = ui.pad_y;
-        for (key, title, hwnd) in matches {
+        let mut y = ui.pad_y + ui.line_height;
+        for (idx, win) in quick.iter().enumerate() {
+            let slot_label = slot_label(idx);
             let item_y = y - scroll_offset;
             if item_y + ui.line_height > 0 && item_y < visible_height {
-                let mut content_x = ui.pad_x;
-                let center_y = item_y + ui.line_height / 2;
-
-                // 1. Keyboard key badge
-                let _ = SelectObject(hdc, hfont_bold.into());
-                let key_wide: Vec<u16> = key.encode_utf16().collect();
-                let mut key_size = SIZE::default();
-                let _ = GetTextExtentPoint32W(hdc, &key_wide, &mut key_size);
-
-                let box_pad_x = 6;
-                let box_pad_y = 4;
-                let box_w = key_size.cx + box_pad_x * 2;
-                let box_h = key_size.cy + box_pad_y * 2;
-                let box_x = content_x;
-                let box_y = center_y - box_h / 2;
-                let text_y = box_y + (box_h - key_size.cy) / 2;
-
-                let box_brush = CreateSolidBrush(COLORREF(ui.key_box_color));
-                let box_rect = RECT {
-                    left: box_x,
-                    top: box_y,
-                    right: box_x + box_w,
-                    bottom: box_y + box_h,
-                };
-                let _ = FillRect(hdc, &box_rect, box_brush);
-                let _ = DeleteObject(box_brush.into());
-
-                let _ = SetTextColor(hdc, COLORREF(ui.key_color));
-                let _ = TextOutW(hdc, box_x + box_pad_x, text_y, &key_wide);
-
-                content_x = box_x + box_w + crate::defaults::KEY_ICON_GAP;
-
-                // 2. Icon + title
-                let _ = SelectObject(hdc, hfont_normal.into());
-                let _ = draw_row_content(
-                    hdc, content_x, item_y, ui.line_height,
-                    icon_size, hwnd, title, ui,
+                draw_keyed_row(
+                    hdc, item_y, ui, hfont_bold, hfont_normal,
+                    &slot_label, win.hwnd, &win.title, icon_size,
                 );
             }
             y += ui.line_height;
