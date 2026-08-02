@@ -3,9 +3,17 @@
 # Supported keys: A-Z, 0-9, Space, Tab, Enter, Esc, F1-F12
 hotkey = "Ctrl+Shift+Space"
 
-# IMPORTANT: Root-level keys like `hotkey` must come BEFORE any [section] header.
-# [ui] and [projects] are table sections. If you put `hotkey` below [ui], TOML
-# will try to parse it as a field inside the [ui] table, causing a parse error.
+# Optional separate prefix for the quick access list.
+# Leave empty (or omit) to use the same `hotkey` as the single entry point
+# for both project switching and quick access commands.  Set to a different
+# combo (e.g. "Ctrl+Alt") to register a second global hotkey that opens the same
+# overlay.
+# quick_access_prefix = ""
+
+# IMPORTANT: Root-level keys like `hotkey` and `quick_access_prefix` must come
+# BEFORE any [section] header.  [ui] and [projects] are table sections. If
+# you put `hotkey` below [ui], TOML will try to parse it as a field inside
+# the [ui] table, causing a parse error.
 
 # Optional UI customization.  All fields have defaults;
 # uncomment only what you want to change.

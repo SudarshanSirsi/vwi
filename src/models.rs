@@ -84,6 +84,13 @@ impl Default for UiConfig {
 pub struct Config {
     #[serde(default = "default_hotkey")]
     pub hotkey: String,
+    /// Optional separate prefix for the quick access list.  When empty
+    /// (the default) the main `hotkey` is the single entry point for both
+    /// project switching and quick access commands.  When set to a different
+    /// combo (e.g. "Ctrl+Alt") a second global hotkey is registered that
+    /// opens the same overlay.
+    #[serde(default = "default_quick_access_prefix")]
+    pub quick_access_prefix: String,
     #[serde(default)]
     pub projects: HashMap<String, ProjectConfig>,
     #[serde(default)]
@@ -98,6 +105,7 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             hotkey: HOTKEY.to_string(),
+            quick_access_prefix: QUICK_ACCESS_PREFIX.to_string(),
             projects: HashMap::new(),
             ui: UiConfig::default(),
         }
